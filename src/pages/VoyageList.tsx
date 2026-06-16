@@ -52,6 +52,7 @@ function VoyageList() {
   const [keyword, setKeyword] = useState('')
   const [status, setStatus] = useState<string>()
   const [dateRange, setDateRange] = useState<any>()
+  const [dateField, setDateField] = useState<string>('arrival_date')
   const [modalVisible, setModalVisible] = useState(false)
   const [editRecord, setEditRecord] = useState<Voyage | null>(null)
   const [form] = Form.useForm()
@@ -62,7 +63,12 @@ function VoyageList() {
   const fetchData = async () => {
     setLoading(true)
     try {
-      const result = await api.voyage.list({ page, pageSize, keyword, status })
+      const params: any = { page, pageSize, keyword, status, date_field: dateField }
+      if (dateRange && dateRange.length === 2) {
+        params.start_date = dateRange[0].format('YYYY-MM-DD')
+        params.end_date = dateRange[1].format('YYYY-MM-DD')
+      }
+      const result = await api.voyage.list(params)
       setData(result.list)
       setTotal(result.total)
     } catch (e: any) {
@@ -85,6 +91,7 @@ function VoyageList() {
     setKeyword('')
     setStatus(undefined)
     setDateRange(null)
+    setDateField('arrival_date')
     setPage(1)
     setTimeout(fetchData, 100)
   }
@@ -370,6 +377,18 @@ function VoyageList() {
                 { value: 'in_progress', label: '作业中' },
                 { value: 'completed', label: '已完成' },
                 { value: 'cancelled', label: '已取消' },
+              ]}
+            />
+          </Col>
+          <Col>
+            <Select
+              placeholder="日期字段"
+              value={dateField}
+              onChange={setDateField}
+              style={{ width: 140 }}
+              options={[
+                { value: 'arrival_date', label: '到港日期' },
+                { value: 'created_at', label: '创建日期' },
               ]}
             />
           </Col>

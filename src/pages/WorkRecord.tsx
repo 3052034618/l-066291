@@ -594,16 +594,19 @@ function WorkRecord() {
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'center',
+                              overflow: 'hidden',
                             }}
                           >
-                            <Image
-                              width="100%"
-                              height={150}
-                              style={{ objectFit: 'cover' }}
-                              src={`data:image/jpeg;base64,PHOTO_${item.id}`}
-                              fallback="https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=industrial%20cargo%20ship%20loading%20with%20crane&image_size=square"
-                              placeholder
-                            />
+                            {item.photo_data ? (
+                              <Image
+                                width="100%"
+                                height={150}
+                                style={{ objectFit: 'cover' }}
+                                src={`data:image/jpeg;base64,${item.photo_data}`}
+                              />
+                            ) : (
+                              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无图片" />
+                            )}
                           </div>
                         }
                       >

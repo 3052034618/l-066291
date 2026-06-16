@@ -15,7 +15,7 @@ function invoke(channel: string, ...args: any[]): Promise<any> {
 
 export const api = {
   voyage: {
-    list: (params: { page?: number; pageSize?: number; keyword?: string; status?: string }) =>
+    list: (params: { page?: number; pageSize?: number; keyword?: string; status?: string; start_date?: string; end_date?: string; date_field?: string }) =>
       invoke('voyage:list', params),
     get: (id: string) => invoke('voyage:get', id),
     create: (data: any) => invoke('voyage:create', data),

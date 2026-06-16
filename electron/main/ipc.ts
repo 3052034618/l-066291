@@ -14,7 +14,7 @@ function addOfflineOperation(operation: string, tableName: string, recordId: str
   )
 }
 
-ipcMain.handle('voyage:list', async (_, params: { page?: number; pageSize?: number; keyword?: string; status?: string }) => {
+ipcMain.handle('voyage:list', async (_, params: { page?: number; pageSize?: number; keyword?: string; status?: string; start_date?: string; end_date?: string; date_field?: string }) => {
   const page = params.page || 1
   const pageSize = params.pageSize || 20
   const offset = (page - 1) * pageSize
@@ -29,6 +29,19 @@ ipcMain.handle('voyage:list', async (_, params: { page?: number; pageSize?: numb
   if (params.status) {
     where += ' AND status = ?'
     args.push(params.status)
+  }
+  if (params.start_date && params.end_date) {
+    const field = params.date_field || 'arrival_date'
+    where += ` AND date(${field}) >= date(?) AND date(${field}) <= date(?)`
+    args.push(params.start_date, params.end_date)
+  } else if (params.start_date) {
+    const field = params.date_field || 'arrival_date'
+    where += ` AND date(${field}) >= date(?)`
+    args.push(params.start_date)
+  } else if (params.end_date) {
+    const field = params.date_field || 'arrival_date'
+    where += ` AND date(${field}) <= date(?)`
+    args.push(params.end_date)
   }
 
   const countResult = get(`SELECT COUNT(*) as total FROM voyages ${where}`, args)
@@ -237,6 +250,7 @@ ipcMain.handle('workSession:create', async (_, data: any) => {
       data.operator, data.shift, data.weather, data.remark
     ]
   )
+  addOfflineOperation('create', 'work_sessions', id, data)
   return id
 })
 
@@ -252,6 +266,7 @@ ipcMain.handle('workSession:end', async (_, id: string, endTime: string) => {
       WHERE id = ?`,
       [endTime, duration, id]
     )
+    addOfflineOperation('update', 'work_sessions', id, { end_time: endTime, duration, status: 'completed' })
   }
   return true
 })
@@ -279,6 +294,7 @@ ipcMain.handle('grabRecord:create', async (_, data: any) => {
       data.operator, data.remark
     ]
   )
+  addOfflineOperation('create', 'grab_records', id, data)
   return id
 })
 
@@ -306,6 +322,31 @@ ipcMain.handle('weighbridge:create', async (_, data: any) => {
       netWeight, data.weigh_time, data.operator, data.remark
     ]
   )
+  if (data.hold_id) {
+    const holdResult = get(
+      'SELECT COALESCE(SUM(net_weight), 0) as total FROM weighbridge_records WHERE hold_id = ?',
+      [data.hold_id]
+    )
+    const holdTotal = holdResult?.total || 0
+    run('UPDATE holds SET actual_weight = ? WHERE id = ?', [holdTotal, data.hold_id])
+    const holdInfo = get('SELECT voyage_id, manifest_weight FROM holds WHERE id = ?', [data.hold_id])
+    if (holdInfo) {
+      const holdDiff = holdTotal - (holdInfo.manifest_weight || 0)
+      run('UPDATE holds SET difference = ? WHERE id = ?', [holdDiff, data.hold_id])
+      const voyageResult = get(
+        'SELECT COALESCE(SUM(net_weight), 0) as total FROM weighbridge_records WHERE voyage_id = ?',
+        [data.voyage_id]
+      )
+      const voyageTotal = voyageResult?.total || 0
+      const voyageInfo = get('SELECT total_cargo_weight FROM voyages WHERE id = ?', [data.voyage_id])
+      const voyageDiff = voyageTotal - (voyageInfo?.total_cargo_weight || 0)
+      run(
+        'UPDATE voyages SET total_actual_weight = ?, total_difference = ? WHERE id = ?',
+        [voyageTotal, voyageDiff, data.voyage_id]
+      )
+    }
+  }
+  addOfflineOperation('create', 'weighbridge_records', id, data)
   return id
 })
 
@@ -321,6 +362,15 @@ ipcMain.handle('photo:add', async (_, data: any) => {
       data.photo_path, photoData, data.description, data.exception_type
     ]
   )
+  addOfflineOperation('create', 'exception_photos', id, {
+    voyage_id: data.voyage_id,
+    hold_id: data.hold_id,
+    record_type: data.record_type,
+    record_id: data.record_id,
+    photo_path: data.photo_path,
+    description: data.description,
+    exception_type: data.exception_type
+  })
   return id
 })
 
@@ -336,7 +386,15 @@ ipcMain.handle('photo:list', async (_, voyageId: string, recordType?: string, re
     args.push(recordId)
   }
   sql += ' ORDER BY created_at DESC'
-  return all(sql, args)
+  const list = all(sql, args)
+  return list.map((p: any) => {
+    const full = get('SELECT photo_data FROM exception_photos WHERE id = ?', [p.id])
+    if (full && full.photo_data) {
+      const buf = full.photo_data
+      p.photo_data = buf.toString ? buf.toString('base64') : Buffer.from(buf).toString('base64')
+    }
+    return p
+  })
 })
 
 ipcMain.handle('photo:getData', async (_, id: string) => {
@@ -363,11 +421,32 @@ ipcMain.handle('difference:calculate', async (_, voyageId: string) => {
 
   for (const hold of holds) {
     const cargoItems = all('SELECT * FROM cargo_items WHERE hold_id = ?', [hold.id])
+    const wbResult = get(
+      'SELECT COALESCE(SUM(net_weight), 0) as total FROM weighbridge_records WHERE hold_id = ?',
+      [hold.id]
+    )
+    const holdActualFromWeighbridge = wbResult?.total || 0
     let holdManifest = 0
-    let holdActual = 0
 
     for (const item of cargoItems) {
-      const difference = (item.actual_weight || 0) - (item.manifest_weight || 0)
+      holdManifest += item.manifest_weight || 0
+    }
+
+    let holdActual = holdActualFromWeighbridge > 0 ? holdActualFromWeighbridge : 0
+    if (holdActual === 0) {
+      for (const item of cargoItems) {
+        holdActual += item.actual_weight || 0
+      }
+    }
+
+    for (const item of cargoItems) {
+      let itemActual = 0
+      if (holdActualFromWeighbridge > 0 && holdManifest > 0) {
+        itemActual = (item.manifest_weight / holdManifest) * holdActualFromWeighbridge
+      } else {
+        itemActual = item.actual_weight || 0
+      }
+      const difference = itemActual - (item.manifest_weight || 0)
       const diffPercent = item.manifest_weight > 0 ? (difference / item.manifest_weight) * 100 : 0
 
       if (Math.abs(difference) > 0.01) {
@@ -379,13 +458,15 @@ ipcMain.handle('difference:calculate', async (_, voyageId: string) => {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             id, voyageId, hold.id, item.id, diffType,
-            item.manifest_weight || 0, item.actual_weight || 0, difference, diffPercent
+            item.manifest_weight || 0, itemActual, difference, diffPercent
           ]
         )
       }
 
-      holdManifest += item.manifest_weight || 0
-      holdActual += item.actual_weight || 0
+      run(
+        'UPDATE cargo_items SET actual_weight = ?, updated_at = datetime(\'now\', \'localtime\') WHERE id = ?',
+        [itemActual, item.id]
+      )
     }
 
     const holdDiff = holdActual - holdManifest
@@ -417,6 +498,7 @@ ipcMain.handle('difference:confirm', async (_, id: string, data: any) => {
     WHERE id = ?`,
     [data.reason, data.reason_category, data.confirmed_by, data.remark, id]
   )
+  addOfflineOperation('update', 'differences', id, data)
   return true
 })
 
@@ -480,6 +562,7 @@ ipcMain.handle('driverSignoff:create', async (_, data: any) => {
       data.cargo_weight || 0, data.sign_date, data.remark
     ]
   )
+  addOfflineOperation('create', 'driver_signoffs', id, data)
   return id
 })
 
